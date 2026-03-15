@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>i3D Steel Calculator Engine — i3D Studio, Coimbatore</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #0a0a0a; }
+    #root { height: 100vh; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+  <script>
+    // Suppress Babel production warning
+    const _cw = console.warn.bind(console);
+    console.warn = (...a) => { if(a[0]&&String(a[0]).includes('Babel')) return; _cw(...a); };
+  </script>
+  <script type="text/babel" data-presets="react">
+const { useState, useRef, useMemo } = React;
+
+// ─── THEME ────────────────────────────────────────────────────────────────────
+const C = {
+  bg:"#0a0a0a",sidebar:"#0f0f0f",card:"#141414",cardAlt:"#1a1a1a",
+  border:"#242424",gold:"#c9a84c",goldLight:"#e8c96a",goldDim:"#8a6f2e",goldFaint:"#c9a84c18",
+  text:"#e4dcc8",textMuted:"#6e6456",textDim:"#3a3328",
+  green:"#4caf7d",red:"#e05c5c",blue:"#5c9ae0",amber:"#e0a85c",steel:"#7ca8c9",
+};
+const FONT = "'DM Mono','Courier New',monospace";
+
+// ─── DATA ─────────────────────────────────────────────────────────────────────
+const SPAN_FACTORS = [
+  {label:"< 12 ft",max:12,factor:1.00},{label:"12–16 ft",max:16,factor:1.10},
+  {label:"16–20 ft",max:20,factor:1.20},{label:"20–25 ft",max:25,factor:1.30},
+  {label:"25–30 ft",max:30,factor:1.40},{label:"30–35 ft",max:35,factor:1.50},
+  {label:"35–40 ft",max:40,factor:1.60},{label:"40–45 ft",max:45,factor:1.70},
+];
+const BASE_RATES = {
+  residential_g1:{label:"G+1 Residential",base:3.15,concrete:0.32,desc:'Standard 12–16 ft spans, 5" slab'},
+  residential_g2:{label:"G+2 Residential",base:3.80,concrete:0.35,desc:"Medium spans, ductile detailing"},
+  apartment:{label:"Apartment / Stilt+2",base:5.40,concrete:0.38,desc:"14–18 ft spans, full ductile"},
+  luxury:{label:"Luxury Residence",base:4.70,concrete:0.38,desc:"16–22 ft premium spans"},
+  commercial:{label:"Commercial / Retail",base:6.50,concrete:0.42,desc:"Long-span retail, PT system"},
+  cantilever_type:{label:"Cantilever / Portico",base:3.80,concrete:0.34,desc:"High negative moment at root"},
+};
+const SLAB_SYSTEMS = {
+  one_way:{label:"One-Way Slab",factor:1.00,sr:"0.8–1.0 kg/sqft"},
+  two_way:{label:"Two-Way Slab",factor:1.10,sr:"1.4–1.7 kg/sqft"},
+  flat_slab:{label:"Flat Slab",factor:1.18,sr:"1.8–2.2 kg/sqft"},
+  pt_slab:{label:"PT Slab",factor:1.25,sr:"2.0–2.8 kg/sqft"},
+};
+const CANT = {
+  none:{label:"None",factor:1.00},small:{label:"3–4 ft",factor:1.05},
+  medium:{label:"5–6 ft",factor:1.10},large:{label:"7–8 ft",factor:1.17},
+};
+const SEISMIC = {
+  II:{label:"Zone II (Low)",factor:1.00},
+  III:{label:"Zone III — Coimbatore",factor:1.05},
+  IV:{label:"Zone IV (High)",factor:1.12},
+  V:{label:"Zone V (Very High)",factor:1.18},
+};
+const SBC = {
+  high:{label:"SBC > 200 kN/m² (Hard Rock)",factor:1.00,desc:"Coimbatore/Vadavalli typical"},
+  medium:{label:"SBC 150–200 kN/m² (Firm)",factor:1.05,desc:"Standard shallow foundation"},
+  low:{label:"SBC 100–150 kN/m² (Clay)",factor:1.12,desc:"+12% footing volume"},
+  poor:{label:"SBC < 100 kN/m² (Soft/Fill)",factor:1.20,desc:"Raft/Pile foundation likely"},
+};
+const TABS = [
+  {id:"project",icon:"🏛",label:"Project Setup"},
+  {id:"structural",icon:"⚙",label:"Structural Params"},
+  {id:"capsule",icon:"🔢",label:"Capsule Engine"},
+  {id:"members",icon:"📐",label:"Member Schedule"},
+  {id:"materials",icon:"🧱",label:"Materials & Cost"},
+  {id:"regional",icon:"📍",label:"Regional Profile"},
+  {id:"summary",icon:"₹",label:"Cost Summary"},
+];
+const STORE = "i3d_steel_v1";
+const STEEL_RATE = 68, CONC_RATE = 5800;
+
+// ─── SAMPLE ───────────────────────────────────────────────────────────────────
+const SAMPLE = {
+  project:{id:"STL-2026-001",name:"Residence for Mr. Antony",client:"Mr. Antony",address:"Coimbatore, Tamil Nadu",builtupArea:"6134",floors:"4",date:new Date().toISOString().slice(0,10),preparedBy:"Shakhith"},
+  structural:{buildingType:"luxury",largestSpan:"22",slabSystem:"two_way",cantilever:"medium",seismicZone:"III",sbcCategory:"high",safetyMargin:1.05},
+  rates:{steel:68,labour:35},
+  locked:false,lockMessage:"",
+};
+
+// ─── HELPERS ─────────────────────────────────────────────────────────────────
+function loadAll(){try{return JSON.parse(localStorage.getItem(STORE)||"[]");}catch{return[];}}
+function saveAll(l){try{localStorage.setItem(STORE,JSON.stringify(l));}catch{}}
+function genId(){const y=new Date().getFullYear();const l=loadAll();return`STL-${y}-${String(l.length+1).padStart(3,"0")}`;}
+const fmt=(n)=>"₹"+Math.round(n||0).toLocaleString("en-IN");
+const fmtN=(n,d=2)=>(+(n||0)).toFixed(d);
+const fmtK=(n)=>n>=100000?`₹${(n/100000).toFixed(2)}L`:fmt(n);
+function spanInfo(ft){for(const s of SPAN_FACTORS)if(ft<=s.max)return s;return SPAN_FACTORS[7];}
+
+function calcSteel(state){
+  const{project:p,structural:s,rates:r}=state;
+  const area=parseFloat(p.builtupArea)||0;
+  const span=parseFloat(s.largestSpan)||16;
+  const bt=BASE_RATES[s.buildingType]||BASE_RATES.luxury;
+  const si=spanInfo(span);
+  const sl=SLAB_SYSTEMS[s.slabSystem]||SLAB_SYSTEMS.two_way;
+  const ca=CANT[s.cantilever]||CANT.none;
+  const se=SEISMIC[s.seismicZone]||SEISMIC.III;
+  const sb=SBC[s.sbcCategory]||SBC.high;
+  const sm=parseFloat(s.safetyMargin)||1.05;
+  const kgSqft=bt.base*si.factor*sl.factor*ca.factor*se.factor*sb.factor*sm;
+  const totalKg=area*kgSqft, totalMT=totalKg/1000;
+  const concM3=area*bt.concrete*sb.factor;
+  const cementBags=Math.round(concM3*0.087);
+  const sandM3=+(concM3*0.005).toFixed(1);
+  const aggM3=+(concM3*0.0085).toFixed(1);
+  const rr=r||{};
+  const steelCost=totalKg*(rr.steel||STEEL_RATE);
+  const mat=steelCost;
+  const lab=mat*((rr.labour||35)/100);
+  const total=Math.round((mat+lab)*1.1);
+  return{kgSqft,totalKg,totalMT,concM3,cementBags,sandM3,aggM3,steelCost,mat,lab,total,
+    baseType:bt,factors:{base:bt.base,span:si.factor,slab:sl.factor,cant:ca.factor,seismic:se.factor,sbc:sb.factor,safety:sm},
+    spanLabel:si.label};
+}
+
+function newState(){
+  return{
+    project:{id:genId(),name:"",client:"",address:"Coimbatore, Tamil Nadu",builtupArea:"",floors:"2",date:new Date().toISOString().slice(0,10),preparedBy:"Shakhith"},
+    structural:{buildingType:"luxury",largestSpan:"16",slabSystem:"two_way",cantilever:"none",seismicZone:"III",sbcCategory:"high",safetyMargin:1.05},
+    rates:{steel:STEEL_RATE,labour:35},
+    locked:false,lockMessage:"",
+  };
+}
+
+// ─── UI COMPONENTS ────────────────────────────────────────────────────────────
+function SectionCard({title,children,action}){
+  return(
+    <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:6,padding:"16px 18px",marginBottom:12}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+        <div style={{color:C.gold,fontSize:9,letterSpacing:"2px",textTransform:"uppercase",fontWeight:"bold"}}>{title}</div>
+        {action}
+      </div>
+      {children}
+    </div>
+  );
+}
+function MetricCard({value,label,color,sub}){
+  color=color||C.gold;
+  return(
+    <div style={{flex:1,background:`${color}12`,border:`1px solid ${color}28`,borderRadius:5,padding:"12px 10px",textAlign:"center",minWidth:0}}>
+      <div style={{color,fontSize:16,fontWeight:"bold",marginBottom:2,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{value}</div>
+      <div style={{color:C.textMuted,fontSize:8,letterSpacing:"1px",textTransform:"uppercase"}}>{label}</div>
+      {sub&&<div style={{color,fontSize:9,marginTop:2}}>{sub}</div>}
+    </div>
+  );
+}
+function FieldBox({label,children}){
+  return(
+    <div>
+      <div style={{color:C.textMuted,fontSize:9,letterSpacing:"1px",textTransform:"uppercase",marginBottom:4}}>{label}</div>
+      {children}
+    </div>
+  );
+}
+function Btn({children,onClick,ghost,danger,small}){
+  return(
+    <button onClick={onClick} style={{
+      background:danger?C.red:ghost?"transparent":C.gold,
+      color:danger?"#fff":ghost?C.gold:"#000",
+      border:`1px solid ${danger?C.red:C.gold}`,
+      padding:small?"4px 10px":"7px 14px",borderRadius:3,cursor:"pointer",
+      fontSize:small?9:10,fontWeight:"bold",letterSpacing:"1px",fontFamily:"inherit",
+    }}>{children}</button>
+  );
+}
+function NumInput({value,onChange,onNext,min=0,max,step=1,width="100%"}){
+  const ref=useRef(null);
+  const[local,setLocal]=useState(String(value??0));
+  if(document.activeElement!==ref.current&&String(value??0)!==local&&!ref.current?.matches(":focus")){}
+  function commit(v){let n=parseFloat(v);if(isNaN(n))n=min;if(max!=null)n=Math.min(n,max);n=Math.max(n,min);onChange(n);setLocal(String(n));}
+  return(
+    <input ref={ref} type="text" inputMode="numeric" value={local}
+      style={{width,background:"#0d0d0d",border:`1px solid ${C.border}`,borderRadius:3,color:C.text,padding:"6px 8px",fontSize:12,boxSizing:"border-box",outline:"none",fontFamily:"inherit",textAlign:"right"}}
+      onChange={e=>setLocal(e.target.value)}
+      onBlur={e=>commit(e.target.value)}
+      onKeyDown={e=>{
+        if(e.key==="Enter"||e.key==="Tab"){e.preventDefault();commit(local);onNext&&onNext();}
+        if(e.key==="ArrowUp"){e.preventDefault();const n=(parseFloat(local)||0)+step;setLocal(String(n));onChange(n);}
+        if(e.key==="ArrowDown"){e.preventDefault();const n=Math.max(min,(parseFloat(local)||0)-step);setLocal(String(n));onChange(n);}
+      }}/>
+  );
+}
+function TxtInput({value,onChange,onNext,placeholder,width="100%"}){
+  return(
+    <input type="text" value={value} placeholder={placeholder}
+      style={{width,background:"#0d0d0d",border:`1px solid ${C.border}`,borderRadius:3,color:C.text,padding:"6px 8px",fontSize:12,boxSizing:"border-box",outline:"none",fontFamily:"inherit"}}
+      onChange={e=>onChange(e.target.value)}
+      onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();onNext&&onNext();}}}/>
+  );
+}
+function SelInput({value,onChange,options,width="100%"}){
+  return(
+    <select value={value} onChange={e=>onChange(e.target.value)}
+      style={{width,background:"#0d0d0d",border:`1px solid ${C.border}`,borderRadius:3,color:C.text,padding:"6px 8px",fontSize:12,boxSizing:"border-box",outline:"none",fontFamily:"inherit",cursor:"pointer"}}>
+      {options.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}
+    </select>
+  );
+}
+function FBadge({label,value,color}){
+  color=color||C.gold;
+  return(
+    <div style={{textAlign:"center",background:`${color}10`,border:`1px solid ${color}28`,borderRadius:4,padding:"6px 10px",minWidth:72}}>
+      <div style={{color,fontSize:13,fontWeight:"bold"}}>×{(+value).toFixed(2)}</div>
+      <div style={{color:C.textMuted,fontSize:8,letterSpacing:"0.5px",textTransform:"uppercase",marginTop:2}}>{label}</div>
+    </div>
+  );
+}
+const inpStyle={background:"#0d0d0d",border:`1px solid #242424`,borderRadius:3,color:"#e4dcc8",padding:"6px 8px",fontSize:12,width:"100%",boxSizing:"border-box",outline:"none",fontFamily:"inherit"};
+
+// ─── TAB: PROJECT ─────────────────────────────────────────────────────────────
+function TabProject({p,onChange}){
+  const f=(k,v)=>onChange({...p,[k]:v});
+  const r0=useRef(),r1=useRef(),r2=useRef(),r3=useRef();
+  return(
+    <div>
+      <SectionCard title="Project Information">
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+          <FieldBox label="Project ID"><div style={{padding:"6px 8px",background:"#0d0d0d",border:`1px solid ${C.border}`,borderRadius:3,color:C.gold,fontSize:12}}>{p.id}</div></FieldBox>
+          <FieldBox label="Project Name"><input ref={r0} style={inpStyle} value={p.name} onChange={e=>f("name",e.target.value)} onKeyDown={e=>{if(e.key==="Enter")r1.current&&r1.current.focus();}} placeholder="e.g. Residence for Mr. Antony"/></FieldBox>
+          <FieldBox label="Client Name"><input ref={r1} style={inpStyle} value={p.client} onChange={e=>f("client",e.target.value)} onKeyDown={e=>{if(e.key==="Enter")r2.current&&r2.current.focus();}} placeholder="Client name"/></FieldBox>
+          <FieldBox label="Site Address"><input ref={r2} style={inpStyle} value={p.address} onChange={e=>f("address",e.target.value)} placeholder="Site location"/></FieldBox>
+          <FieldBox label="Built-up Area (sq.ft)"><NumInput value={p.builtupArea} onChange={v=>f("builtupArea",v)} min={0} step={100}/></FieldBox>
+          <FieldBox label="Number of Floors"><NumInput value={p.floors} onChange={v=>f("floors",v)} min={1} max={15}/></FieldBox>
+          <FieldBox label="Date"><input type="date" value={p.date} onChange={e=>f("date",e.target.value)} style={inpStyle}/></FieldBox>
+          <FieldBox label="Prepared By"><TxtInput value={p.preparedBy||"Shakhith"} onChange={v=>f("preparedBy",v)}/></FieldBox>
+        </div>
+      </SectionCard>
+      <SectionCard title="Coimbatore Regional Intelligence">
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
+          {[{l:"Soil Type",v:"Red sandy clay + weathered rock",c:C.amber},{l:"SBC Range",v:"180–200 kN/m²",c:C.green},{l:"Seismic Zone",v:"Zone III (IS 13920)",c:C.red},{l:"Foundation",v:"Efficient shallow",c:C.blue},{l:"Steel Rate",v:"₹68/kg Fe500D",c:C.gold},{l:"Concrete M20",v:"₹5,800/m³",c:C.steel}].map(i=>(
+            <div key={i.l} style={{background:`${i.c}10`,border:`1px solid ${i.c}22`,borderRadius:4,padding:"8px 10px"}}>
+              <div style={{color:i.c,fontSize:11,fontWeight:"bold",marginBottom:2}}>{i.v}</div>
+              <div style={{color:C.textMuted,fontSize:8,textTransform:"uppercase",letterSpacing:"1px"}}>{i.l}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{marginTop:8,padding:"8px 10px",background:C.goldFaint,borderRadius:4,color:C.textMuted,fontSize:10,lineHeight:1.6}}>💡 High SBC balances mandatory +5% Zone III seismic requirement. Weathered rock allows efficient shallow foundations.</div>
+      </SectionCard>
+    </div>
+  );
+}
+
+// ─── TAB: STRUCTURAL ─────────────────────────────────────────────────────────
+function TabStructural({st,onChange,locked}){
+  const f=(k,v)=>onChange({...st,[k]:v});
+  const span=parseFloat(st.largestSpan)||16;
+  const si=spanInfo(span);
+  return(
+    <div>
+      <SectionCard title="Building Classification">
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+          <FieldBox label="Building Type">
+            <SelInput value={st.buildingType} onChange={v=>f("buildingType",v)} options={Object.entries(BASE_RATES).map(([k,v])=>({value:k,label:v.label}))}/>
+            <div style={{color:C.textMuted,fontSize:9,marginTop:4}}>{(BASE_RATES[st.buildingType]||{}).desc}</div>
+          </FieldBox>
+          <FieldBox label="Base Steel Rate">
+            <div style={{padding:"6px 8px",background:"#0d0d0d",border:`1px solid ${C.border}`,borderRadius:3,color:C.gold,fontSize:15,fontWeight:"bold",textAlign:"right"}}>
+              {(BASE_RATES[st.buildingType]||{}).base} kg/sq.ft
+            </div>
+          </FieldBox>
+        </div>
+      </SectionCard>
+      <SectionCard title="Span & Slab Configuration">
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:10}}>
+          <FieldBox label="Largest Span (ft)"><NumInput value={st.largestSpan} onChange={v=>f("largestSpan",v)} min={8} max={50} step={0.5}/></FieldBox>
+          <FieldBox label="Span Factor Applied">
+            <div style={{padding:"6px 8px",background:"#0d0d0d",border:`1px solid ${C.border}`,borderRadius:3,display:"flex",justifyContent:"flex-end",alignItems:"center",gap:8}}>
+              <span style={{color:C.gold,fontSize:15,fontWeight:"bold"}}>×{si.factor.toFixed(2)}</span>
+              <span style={{color:C.textMuted,fontSize:10}}>{si.label}</span>
+            </div>
+          </FieldBox>
+        </div>
+        <div style={{display:"flex",gap:4,flexWrap:"wrap",marginBottom:12}}>
+          {SPAN_FACTORS.map((s,idx)=>{const act=span<=s.max&&(idx===0||span>SPAN_FACTORS[idx-1].max);return(
+            <div key={s.label} style={{padding:"3px 7px",borderRadius:3,fontSize:8,fontWeight:"bold",background:act?C.goldFaint:"#0d0d0d",border:`1px solid ${act?C.gold:C.border}`,color:act?C.gold:C.textDim}}>{s.label} ×{s.factor}</div>
+          );})}
+        </div>
+        <FieldBox label="Slab System">
+          <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+            {Object.entries(SLAB_SYSTEMS).map(([k,v])=>(
+              <div key={k} onClick={()=>!locked&&f("slabSystem",k)} style={{padding:"7px 12px",borderRadius:4,cursor:locked?"not-allowed":"pointer",fontSize:10,border:`1px solid ${st.slabSystem===k?C.gold:C.border}`,background:st.slabSystem===k?C.goldFaint:"transparent",color:st.slabSystem===k?C.gold:C.textMuted}}>
+                <div style={{fontWeight:"bold"}}>{v.label}</div>
+                <div style={{fontSize:8,marginTop:2,color:st.slabSystem===k?C.goldDim:C.textDim}}>{v.sr}</div>
+              </div>
+            ))}
+          </div>
+        </FieldBox>
+      </SectionCard>
+      <SectionCard title="Cantilever & Environmental Factors">
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+          <FieldBox label="Cantilever Projection">
+            <div style={{display:"flex",flexDirection:"column",gap:4}}>
+              {Object.entries(CANT).map(([k,v])=>(
+                <div key={k} onClick={()=>!locked&&f("cantilever",k)} style={{padding:"7px 10px",borderRadius:3,cursor:locked?"not-allowed":"pointer",fontSize:10,border:`1px solid ${st.cantilever===k?C.amber:C.border}`,background:st.cantilever===k?"#e0a85c18":"transparent",color:st.cantilever===k?C.amber:C.textMuted,display:"flex",justifyContent:"space-between"}}>
+                  <span>{v.label}</span><span>×{v.factor.toFixed(2)}</span>
+                </div>
+              ))}
+            </div>
+          </FieldBox>
+          <div style={{display:"flex",flexDirection:"column",gap:10}}>
+            <FieldBox label="Seismic Zone">
+              <div style={{display:"flex",flexDirection:"column",gap:4}}>
+                {Object.entries(SEISMIC).map(([k,v])=>(
+                  <div key={k} onClick={()=>!locked&&f("seismicZone",k)} style={{padding:"7px 10px",borderRadius:3,cursor:locked?"not-allowed":"pointer",fontSize:10,border:`1px solid ${st.seismicZone===k?C.red:C.border}`,background:st.seismicZone===k?"#e05c5c18":"transparent",color:st.seismicZone===k?C.red:C.textMuted,display:"flex",justifyContent:"space-between"}}>
+                    <span>{v.label}</span><span>×{v.factor.toFixed(2)}</span>
+                  </div>
+                ))}
+              </div>
+            </FieldBox>
+            <FieldBox label="Soil Bearing Capacity">
+              <SelInput value={st.sbcCategory} onChange={v=>f("sbcCategory",v)} options={Object.entries(SBC).map(([k,v])=>({value:k,label:v.label}))}/>
+              <div style={{color:C.textMuted,fontSize:9,marginTop:4}}>{(SBC[st.sbcCategory]||{}).desc}</div>
+            </FieldBox>
+            <FieldBox label="Safety Margin">
+              <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                <NumInput value={st.safetyMargin} onChange={v=>f("safetyMargin",v)} min={1.0} max={1.3} step={0.01} width="100px"/>
+                <div style={{color:C.textMuted,fontSize:10}}>Rec: 1.05–1.10</div>
+              </div>
+            </FieldBox>
+          </div>
+        </div>
+      </SectionCard>
+    </div>
+  );
+}
+
+// ─── TAB: CAPSULE ────────────────────────────────────────────────────────────
+function TabCapsule({calc}){
+  const f=calc.factors;
+  return(
+    <div>
+      <SectionCard title="Master Steel Equation">
+        <div style={{color:C.textMuted,fontSize:10,marginBottom:12,lineHeight:1.7}}>Steel (kg) = Area × Base × Span × Slab × Cantilever × Seismic × SBC × Safety</div>
+        <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center",marginBottom:14}}>
+          <FBadge label="Base" value={f.base} color={C.gold}/>
+          <span style={{color:C.textDim}}>×</span>
+          <FBadge label="Span" value={f.span} color={C.blue}/>
+          <span style={{color:C.textDim}}>×</span>
+          <FBadge label="Slab" value={f.slab} color={C.steel}/>
+          <span style={{color:C.textDim}}>×</span>
+          <FBadge label="Cantilever" value={f.cant} color={C.amber}/>
+          <span style={{color:C.textDim}}>×</span>
+          <FBadge label="Seismic" value={f.seismic} color={C.red}/>
+          <span style={{color:C.textDim}}>×</span>
+          <FBadge label="SBC" value={f.sbc} color={C.green}/>
+          <span style={{color:C.textDim}}>×</span>
+          <FBadge label="Safety" value={f.safety} color={C.textMuted}/>
+        </div>
+        <div style={{display:"flex",gap:10,padding:"14px",background:C.goldFaint,border:`1px solid ${C.goldDim}40`,borderRadius:5}}>
+          <div style={{flex:1}}>
+            <div style={{color:C.textMuted,fontSize:9,letterSpacing:"1.5px",textTransform:"uppercase",marginBottom:3}}>Composite Steel Rate</div>
+            <div style={{color:C.gold,fontSize:24,fontWeight:"bold"}}>{fmtN(calc.kgSqft,3)} <span style={{fontSize:12,color:C.goldDim}}>kg/sq.ft</span></div>
+          </div>
+          <div style={{textAlign:"right"}}>
+            <div style={{color:C.textMuted,fontSize:9,letterSpacing:"1.5px",textTransform:"uppercase",marginBottom:3}}>Total Steel</div>
+            <div style={{color:C.gold,fontSize:20,fontWeight:"bold"}}>{fmtN(calc.totalMT,2)} MT</div>
+            <div style={{color:C.goldDim,fontSize:10}}>{Math.round(calc.totalKg).toLocaleString("en-IN")} kg</div>
+          </div>
+        </div>
+      </SectionCard>
+      <SectionCard title="Multi-Project Calibration Benchmark">
+        <div style={{overflowX:"auto"}}>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:10}}>
+            <thead><tr>{["Project Type","Config","Span","kg/sqft","Note"].map(h=><th key={h} style={{background:"#1a1a1a",color:C.gold,padding:"7px 8px",textAlign:"left",fontSize:8,letterSpacing:"0.8px",fontWeight:"bold"}}>{h}</th>)}</tr></thead>
+            <tbody>
+              {[
+                ["Residential Villa","G+1 RCC","12–16 ft","3.15","Baseline"],
+                ["Apartment","Stilt+2","14–18 ft","5.40","Full ductile"],
+                ["Commercial PT","Stilt+G+3","44\'-6\"","6.50–8.00","Long-span PT"],
+                ["Cantilever House","G+1 Portico","16–18 ft","3.80","−ve bending"],
+                ["Luxury Residence","G+Mezz+2","21×22 ft","4.70–5.20","Premium spans"],
+                ["Your Project",calc.baseType.label,"Active",fmtN(calc.kgSqft,2),"Calculated"],
+              ].map((row,i)=>(
+                <tr key={i} style={{background:i===5?C.goldFaint:i%2===0?"transparent":"#0d0d0d"}}>
+                  {row.map((cell,j)=><td key={j} style={{padding:"6px 8px",borderBottom:`1px solid ${C.border}`,color:i===5?C.gold:C.text,fontWeight:i===5?"bold":"normal"}}>{cell}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </SectionCard>
+
+    </div>
+  );
+}
+
+// ─── TAB: MEMBERS ────────────────────────────────────────────────────────────
+function TabMembers({st,project,calc}){
+  const span=parseFloat(st.largestSpan)||16;
+  const floors=parseInt(project.floors)||1;
+  const colSize=floors<=2?`9" × 12"`:floors<=3?`9" × 15"`:`12" × 18"`;
+  const slabT=span>22?"150 mm (6\")":"125 mm (5\")";
+  return(
+    <div>
+      <SectionCard title="Project Member Schedule">
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+          {[
+            {m:"Beam Depth",r:"Span ÷ 12",v:`${Math.round(span)}" (${span} ft span)`,c:C.blue},
+            {m:"Column Size",r:`G+${floors-1} load`,v:colSize,c:C.gold},
+            {m:"Slab Thickness",r:span>22?"> 22 ft":"≤ 22 ft",v:slabT,c:C.steel},
+            {m:"Steel Rate",r:"Composite",v:`${fmtN(calc.kgSqft,2)} kg/sqft`,c:C.amber},
+            {m:"Total Steel",r:`${project.builtupArea||"—"} sqft`,v:`${fmtN(calc.totalMT,2)} MT`,c:C.green},
+          ].map((i,idx)=>(
+            <div key={idx} style={{background:`${i.c}0d`,border:`1px solid ${i.c}22`,borderRadius:5,padding:"10px 12px"}}>
+              <div style={{color:i.c,fontSize:9,fontWeight:"bold",marginBottom:3,letterSpacing:"0.5px",textTransform:"uppercase"}}>{i.m}</div>
+              <div style={{color:C.text,fontSize:13,fontWeight:"bold",marginBottom:2}}>{i.v}</div>
+              <div style={{color:C.textMuted,fontSize:9}}>Rule: {i.r}</div>
+            </div>
+          ))}
+        </div>
+      </SectionCard>
+      <SectionCard title="Architect Quick Reference">
+        <div style={{overflowX:"auto"}}>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:10}}>
+            <thead><tr>{["Member","Rule","Note"].map(h=><th key={h} style={{background:"#1a1a1a",color:C.gold,padding:"7px 8px",textAlign:"left",fontSize:8,letterSpacing:"0.8px",fontWeight:"bold"}}>{h}</th>)}</tr></thead>
+            <tbody>
+              {[
+                ["Beam Depth","Span ÷ 12","20 ft → 20\" depth (9\"×21\" actual)"],
+                ["Column G+1",`9" × 12"`,"Standard residential"],
+                ["Column G+2",`9" × 15"`,"Medium-rise"],
+                ["Column G+3",`12" × 18"`,"Three-storey+"],
+                ["Slab ≤22 ft","125 mm (5\")","Standard"],
+                ["Slab >22 ft","150 mm (6\")","Long span"],
+              ].map((r,i)=>(
+                <tr key={i} style={{background:i%2===0?"transparent":"#0d0d0d"}}>
+                  <td style={{padding:"6px 8px",color:C.gold,borderBottom:`1px solid ${C.border}`,fontWeight:"bold"}}>{r[0]}</td>
+                  <td style={{padding:"6px 8px",color:C.text,borderBottom:`1px solid ${C.border}`}}>{r[1]}</td>
+                  <td style={{padding:"6px 8px",color:C.textMuted,borderBottom:`1px solid ${C.border}`}}>{r[2]}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </SectionCard>
+      <SectionCard title="Coimbatore Luxury Residence Rule">
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+          {[{r:"3.2–4.0 kg/sqft",n:"Standard (12–16 ft)"},{r:"4.4–5.2 kg/sqft",n:"Premium (18–22 ft)"},{r:"+12–15%",n:"Portico > 6 ft cantilever"},{r:"+5%",n:"Zone III Seismic (IS 13920)"}].map((i,idx)=>(
+            <div key={idx} style={{background:C.cardAlt,border:`1px solid ${C.border}`,borderRadius:4,padding:"8px 10px"}}>
+              <div style={{color:C.gold,fontSize:11,fontWeight:"bold",marginBottom:2}}>{i.r}</div>
+              <div style={{color:C.textMuted,fontSize:10}}>{i.n}</div>
+            </div>
+          ))}
+        </div>
+      </SectionCard>
+    </div>
+  );
+}
+
+// ─── TAB: MATERIALS ──────────────────────────────────────────────────────────
+function TabMaterials({calc,rates,onRate}){
+  const r=rates||{};
+  const lab=calc.mat*((r.labour||35)/100);
+  return(
+    <div>
+      <SectionCard title="Steel Schedule">
+        <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
+          <MetricCard value={`${fmtN(calc.totalMT,2)} MT`} label="Structural Steel" color={C.steel} sub={`${Math.round(calc.totalKg).toLocaleString("en-IN")} kg`}/>
+          <MetricCard value={`${fmtN(calc.kgSqft,3)} kg/sqft`} label="Composite Rate" color={C.gold}/>
+          <MetricCard value={`TMT Fe500D`} label="Steel Grade" color={C.blue}/>
+        </div>
+      </SectionCard>
+      <SectionCard title="Market Rates">
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+          {[{k:"steel",l:"Steel Rate (₹/kg)",d:68},{k:"labour",l:"Labour % of material",d:35}].map(i=>(
+            <FieldBox key={i.k} label={i.l}><NumInput value={r[i.k]!=null?r[i.k]:i.d} onChange={v=>onRate(i.k,v)} min={0} step={1}/></FieldBox>
+          ))}
+        </div>
+      </SectionCard>
+      <SectionCard title="Cost Breakdown">
+        <div style={{overflowX:"auto"}}>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:10}}>
+            <thead><tr>{["Component","Qty","Rate","Amount"].map(h=><th key={h} style={{background:"#1a1a1a",color:C.gold,padding:"7px 8px",textAlign:h==="Amount"||h==="Rate"?"right":"left",fontSize:8,letterSpacing:"0.8px",fontWeight:"bold"}}>{h}</th>)}</tr></thead>
+            <tbody>
+              <tr style={{background:"transparent"}}>
+                <td style={{padding:"7px 8px",color:C.text,borderBottom:`1px solid ${C.border}`}}>Structural Steel (TMT Fe500D)</td>
+                <td style={{padding:"7px 8px",color:C.textMuted,borderBottom:`1px solid ${C.border}`}}>{Math.round(calc.totalKg).toLocaleString("en-IN")} kg</td>
+                <td style={{padding:"7px 8px",color:C.textMuted,borderBottom:`1px solid ${C.border}`,textAlign:"right"}}>₹{r.steel||68}/kg</td>
+                <td style={{padding:"7px 8px",color:C.gold,borderBottom:`1px solid ${C.border}`,textAlign:"right",fontWeight:"bold"}}>{fmt(calc.steelCost)}</td>
+              </tr>
+              <tr style={{background:"#0d0d0d"}}>
+                <td style={{padding:"7px 8px",color:C.textMuted,borderBottom:`1px solid ${C.border}`}}>Labour ({r.labour||35}%)</td>
+                <td colSpan={2} style={{borderBottom:`1px solid ${C.border}`}}/>
+                <td style={{padding:"7px 8px",color:C.amber,borderBottom:`1px solid ${C.border}`,textAlign:"right",fontWeight:"bold"}}>{fmt(lab)}</td>
+              </tr>
+              <tr style={{background:C.goldFaint}}>
+                <td colSpan={3} style={{padding:"8px",color:C.gold,fontWeight:"bold",borderTop:`2px solid ${C.gold}`}}>Total Steel Cost</td>
+                <td style={{padding:"8px",color:C.gold,fontWeight:"bold",fontSize:14,textAlign:"right",borderTop:`2px solid ${C.gold}`}}>{fmt(calc.mat+lab)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </SectionCard>
+    </div>
+  );
+}
+
+// ─── TAB: REGIONAL ───────────────────────────────────────────────────────────
+function TabRegional({st,geo,onGeo}){
+  const span=parseFloat(st.largestSpan)||16;
+  const dec=span<16?{l:"Standard Residential Logic",r:"3.2–4.0 kg/sqft",c:C.green}:span<=22?{l:"Premium Residential Logic",r:"4.4–5.2 kg/sqft",c:C.gold}:span<=30?{l:"Long-Span Logic",r:"5.5–6.5 kg/sqft",c:C.amber}:{l:"PT/Transfer Beam System",r:"6.5–8.0 kg/sqft",c:C.red};
+  const f=(k,v)=>onGeo({...geo,[k]:v});
+  const fields=[
+    {k:"soilProfile",l:"Soil Profile",c:C.amber,placeholder:"e.g. Red sandy clay + weathered rock"},
+    {k:"sbcRange",l:"SBC Range",c:C.green,placeholder:"e.g. 180–200 kN/m²"},
+    {k:"seismicNote",l:"Seismic Zone Note",c:C.red,placeholder:"e.g. Zone III — IS 13920 ductile mandatory"},
+    {k:"foundationNote",l:"Foundation Note",c:C.blue,placeholder:"e.g. Efficient shallow foundation possible"},
+    {k:"excavationNote",l:"Excavation Note",c:C.steel,placeholder:"e.g. +10% for weathered rock"},
+    {k:"marketNote",l:"Market Note",c:C.gold,placeholder:"e.g. TMT Fe500D; local market pricing"},
+  ];
+  return(
+    <div>
+      <SectionCard title="Site Geological Profile">
+        <div style={{color:C.textMuted,fontSize:9,marginBottom:12,letterSpacing:"0.5px"}}>All fields editable — update for each project site.</div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+          {fields.map(i=>(
+            <div key={i.k} style={{background:`${i.c}0d`,border:`1px solid ${i.c}22`,borderRadius:5,padding:"10px 12px"}}>
+              <div style={{color:i.c,fontSize:9,letterSpacing:"0.8px",textTransform:"uppercase",marginBottom:6,fontWeight:"bold"}}>{i.l}</div>
+              <input value={geo[i.k]||""} onChange={e=>f(i.k,e.target.value)} placeholder={i.placeholder}
+                style={{width:"100%",background:"#0d0d0d",border:`1px solid ${C.border}`,borderRadius:3,color:C.text,padding:"5px 7px",fontSize:11,boxSizing:"border-box",outline:"none",fontFamily:"inherit"}}/>
+            </div>
+          ))}
+        </div>
+      </SectionCard>
+      <SectionCard title="Regional Decision Tree">
+        <div style={{display:"flex",flexDirection:"column",gap:6}}>
+          {[{q:"Room span < 16 ft?",a:"Standard Residential → 3.2–4.0 kg/sqft",active:span<16},{q:"Room span 18–22 ft?",a:"Premium Residential → 4.4–5.2 kg/sqft",active:span>=18&&span<=22},{q:"Portico cantilever > 6 ft?",a:"Cantilever Modifier +12–15%",active:st.cantilever==="large"},{q:"Project in Coimbatore?",a:"Zone III Seismic factor +5%",active:st.seismicZone==="III"},{q:"Span > 35 ft (commercial)?",a:"Transition to PT/Transfer beam",active:span>35}].map((item,i)=>(
+            <div key={i} style={{display:"flex",gap:10,padding:"8px 12px",borderRadius:4,border:`1px solid ${item.active?C.gold:C.border}`,background:item.active?C.goldFaint:"transparent"}}>
+              <div style={{color:item.active?C.gold:C.textMuted,fontSize:10,minWidth:220,fontWeight:item.active?"bold":"normal"}}>{item.active?"▶ ":"○ "}{item.q}</div>
+              <div style={{color:item.active?C.text:C.textDim,fontSize:10}}>{item.a}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{marginTop:10,padding:"12px 14px",background:`${dec.c}12`,border:`1px solid ${dec.c}28`,borderRadius:5}}>
+          <div style={{color:dec.c,fontSize:9,letterSpacing:"1px",textTransform:"uppercase",marginBottom:4,fontWeight:"bold"}}>Current Classification</div>
+          <div style={{color:C.text,fontSize:13,fontWeight:"bold"}}>{dec.l}</div>
+          <div style={{color:dec.c,fontSize:11,marginTop:2}}>{dec.r}</div>
+        </div>
+      </SectionCard>
+    </div>
+  );
+}
+
+// ─── TAB: SUMMARY ────────────────────────────────────────────────────────────
+function TabSummary({calc,project,st,rates,locked,onLock,lockMsg,onLockMsg,onPDF}){
+  const r=rates||{};
+  const area=parseFloat(project.builtupArea)||0;
+  const perSft=area>0?calc.total/area:0;
+  return(
+    <div>
+      <SectionCard title="Structural Cost Summary" action={<Btn small onClick={onPDF}>⬇ DOWNLOAD PDF</Btn>}>
+        <div style={{display:"flex",gap:8,marginBottom:14,flexWrap:"wrap"}}>
+          <MetricCard value={fmtK(calc.total)} label="Total Steel Cost" color={C.gold}/>
+          <MetricCard value={`₹${Math.round(perSft)}/sqft`} label="Cost/sq.ft" color={C.amber}/>
+          <MetricCard value={`${fmtN(calc.totalMT,2)} MT`} label="Steel Required" color={C.steel}/>
+          <MetricCard value={`${fmtN(calc.kgSqft,3)} kg/sqft`} label="Composite Rate" color={C.blue}/>
+        </div>
+        <div style={{overflowX:"auto",marginBottom:12}}>
+          <table style={{width:"100%",borderCollapse:"collapse",fontSize:10}}>
+            <thead><tr>{["Component","Amount"].map(h=><th key={h} style={{background:"#1a1a1a",color:C.gold,padding:"7px 8px",textAlign:h==="Amount"?"right":"left",fontSize:8,letterSpacing:"0.8px",fontWeight:"bold"}}>{h}</th>)}</tr></thead>
+            <tbody>
+              {[{l:"Structural Steel (TMT Fe500D)",a:calc.steelCost},{l:`Labour (${r.labour||35}%)`,a:calc.lab},{l:"Sub-total",a:calc.mat+calc.lab,bold:true},{l:"Contingency (10%)",a:(calc.mat+calc.lab)*0.10}].map((row,i)=>(
+                <tr key={i} style={{background:row.bold?C.goldFaint:i%2===0?"transparent":"#0d0d0d"}}>
+                  <td style={{padding:"7px 8px",color:row.bold?C.gold:C.text,borderBottom:`1px solid ${C.border}`,fontWeight:row.bold?"bold":"normal"}}>{row.l}</td>
+                  <td style={{padding:"7px 8px",color:row.bold?C.gold:C.textMuted,borderBottom:`1px solid ${C.border}`,textAlign:"right",fontWeight:row.bold?"bold":"normal"}}>{fmt(row.a)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div style={{background:"#1c1c1c",borderRadius:5,padding:"14px 18px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+          <div><div style={{color:C.gold,fontSize:9,letterSpacing:"2px",textTransform:"uppercase",marginBottom:3}}>Final Steel Allowance</div><div style={{color:C.textMuted,fontSize:9}}>Steel + Labour + 10% Contingency</div></div>
+          <div style={{textAlign:"right"}}><div style={{color:C.gold,fontSize:22,fontWeight:"bold"}}>{fmtK(calc.total)}</div><div style={{color:C.goldDim,fontSize:10}}>{fmt(calc.total)}</div></div>
+        </div>
+      </SectionCard>
+      <SectionCard title="Factor Summary">
+        <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+          <FBadge label="Base" value={calc.factors.base} color={C.gold}/>
+          <FBadge label="Span" value={calc.factors.span} color={C.blue}/>
+          <FBadge label="Slab" value={calc.factors.slab} color={C.steel}/>
+          <FBadge label="Cantilever" value={calc.factors.cant} color={C.amber}/>
+          <FBadge label="Seismic" value={calc.factors.seismic} color={C.red}/>
+          <FBadge label="SBC" value={calc.factors.sbc} color={C.green}/>
+          <FBadge label="Safety" value={calc.factors.safety} color={C.textMuted}/>
+          <div style={{textAlign:"center",background:C.goldFaint,border:`1px solid ${C.gold}40`,borderRadius:4,padding:"6px 10px",minWidth:72}}>
+            <div style={{color:C.gold,fontSize:13,fontWeight:"bold"}}>{fmtN(calc.kgSqft,3)}</div>
+            <div style={{color:C.textMuted,fontSize:8,textTransform:"uppercase",marginTop:2}}>kg/sqft</div>
+          </div>
+        </div>
+      </SectionCard>
+      <SectionCard title="Smart Lock">
+        <div style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"flex-start"}}>
+          <div style={{flex:1,minWidth:180}}>
+            <div style={{color:C.textMuted,fontSize:10,marginBottom:8}}>Lock estimate to prevent edits. Share locked versions with clients.</div>
+            <Btn onClick={onLock} danger={locked} ghost={!locked}>{locked?"🔒 LOCKED — Click to Unlock":"🔓 Lock Estimate"}</Btn>
+          </div>
+          <div style={{flex:1,minWidth:180}}>
+            <div style={{color:C.textMuted,fontSize:9,letterSpacing:"1px",textTransform:"uppercase",marginBottom:4}}>Lock Message</div>
+            <TxtInput value={lockMsg} onChange={onLockMsg} placeholder="e.g. Approved — do not edit"/>
+          </div>
+        </div>
+        {locked&&<div style={{marginTop:10,padding:"10px 14px",background:"#e05c5c18",border:"1px solid #e05c5c40",borderRadius:4,color:C.red,fontSize:11}}>🔒 {lockMsg||"This estimate is locked. Contact i3D Studio to make changes."}</div>}
+      </SectionCard>
+    </div>
+  );
+}
+
+// ─── PDF EXPORT ───────────────────────────────────────────────────────────────
+function exportPDF(state){
+  const{project,structural:st,calc,rates}=state;
+  const r=rates||{};
+  const rp=(n)=>"Rs. "+Math.round(n||0).toLocaleString("en-IN");
+  const html=`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Steel Estimate</title>
+<style>@page{size:A4;margin:15mm 14mm 18mm 14mm;}*{margin:0;padding:0;box-sizing:border-box;}body{font-family:Georgia,serif;font-size:10pt;color:#1c1c1c;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+.hdr{display:flex;justify-content:space-between;padding-bottom:12px;border-bottom:3px solid #c9a84c;margin-bottom:16px;}
+.fn{font-size:18pt;font-weight:bold;letter-spacing:3px;}.fs{font-size:8pt;color:#777;letter-spacing:1.5px;text-transform:uppercase;margin-top:4px;}
+.dr{text-align:right;}.dt{font-size:12pt;font-weight:bold;color:#c9a84c;}.di{font-size:8pt;color:#999;margin-top:5px;}
+.pb{display:grid;grid-template-columns:1fr 1fr;gap:4px 20px;background:#fdf8ef;border-left:4px solid #c9a84c;padding:12px 14px;border-radius:3px;margin-bottom:16px;}
+.pr{display:flex;gap:8px;font-size:9.5pt;padding:2px 0;}.pl{color:#888;min-width:100px;}.pv{color:#111;font-weight:bold;}
+h3{font-size:8.5pt;font-weight:bold;letter-spacing:2px;color:#c9a84c;text-transform:uppercase;border-bottom:1px solid #e8d49a;padding-bottom:4px;margin:14px 0 8px;}
+table{width:100%;border-collapse:collapse;font-size:9pt;margin-bottom:12px;}thead th{background:#1c1c1c;color:#c9a84c;padding:6px 8px;text-align:left;font-size:8pt;font-weight:bold;}
+td{padding:5px 8px;border-bottom:1px solid #ebebeb;}tbody tr:nth-child(even) td{background:#fafaf7;}
+.sr td{font-weight:bold;background:#fdf8ef!important;border-top:2px solid #c9a84c;border-bottom:2px solid #c9a84c;}
+.tb{background:#1c1c1c;color:#c9a84c;padding:12px 16px;border-radius:4px;display:flex;justify-content:space-between;align-items:center;margin:14px 0;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+.fg{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;}
+.fb{text-align:center;background:#fdf8ef;border:1px solid #e8d49a;border-radius:3px;padding:6px 8px;min-width:65px;}
+.fv{font-size:10pt;font-weight:bold;color:#c9a84c;}.fl{font-size:7pt;color:#888;text-transform:uppercase;margin-top:2px;}
+.sb{display:grid;grid-template-columns:1fr 1fr 1fr;gap:24px;margin-top:24px;}.sl{border-top:1px solid #333;padding-top:5px;font-size:8.5pt;color:#555;}
+.pf{position:fixed;bottom:0;left:0;right:0;padding:7px 14mm;border-top:1px solid #e8d49a;display:flex;justify-content:space-between;font-size:7.5pt;color:#aaa;background:white;-webkit-print-color-adjust:exact;}
+@media print{.tb{background:#1c1c1c!important;}thead th{background:#1c1c1c!important;}}</style></head><body>
+<div class="hdr"><div><div class="fn">i3D STUDIO</div><div class="fs">Inspirational Architect &bull; Coimbatore, Tamil Nadu</div></div><div class="dr"><div class="dt">STEEL &amp; STRUCTURAL ESTIMATE</div><div class="di">${project.id||"—"} &bull; ${project.date||""}</div></div></div>
+<div class="pb"><div class="pr"><span class="pl">Project</span><span class="pv">${project.name||"—"}</span></div><div class="pr"><span class="pl">Client</span><span class="pv">${project.client||"—"}</span></div><div class="pr"><span class="pl">Address</span><span class="pv">${project.address||"—"}</span></div><div class="pr"><span class="pl">Built-up Area</span><span class="pv">${project.builtupArea||"—"} sq.ft</span></div><div class="pr"><span class="pl">Floors</span><span class="pv">${project.floors||"—"}</span></div><div class="pr"><span class="pl">Building Type</span><span class="pv">${calc.baseType.label}</span></div><div class="pr"><span class="pl">Largest Span</span><span class="pv">${st.largestSpan||"—"} ft</span></div><div class="pr"><span class="pl">Prepared By</span><span class="pv">${project.preparedBy||"Shakhith"}</span></div></div>
+<h3>Parametric Factor Cascade</h3>
+<div class="fg"><div class="fb"><div class="fv">${calc.factors.base}</div><div class="fl">Base</div></div><div class="fb"><div class="fv">&times;${calc.factors.span.toFixed(2)}</div><div class="fl">Span</div></div><div class="fb"><div class="fv">&times;${calc.factors.slab.toFixed(2)}</div><div class="fl">Slab</div></div><div class="fb"><div class="fv">&times;${calc.factors.cant.toFixed(2)}</div><div class="fl">Cantilever</div></div><div class="fb"><div class="fv">&times;${calc.factors.seismic.toFixed(2)}</div><div class="fl">Seismic</div></div><div class="fb"><div class="fv">&times;${calc.factors.sbc.toFixed(2)}</div><div class="fl">SBC</div></div><div class="fb"><div class="fv">&times;${calc.factors.safety.toFixed(2)}</div><div class="fl">Safety</div></div><div class="fb" style="background:#1c1c1c;border-color:#c9a84c"><div class="fv" style="font-size:12pt">${fmtN(calc.kgSqft,3)}</div><div class="fl" style="color:#c9a84c">kg/sqft</div></div></div>
+<h3>Steel Schedule</h3>
+<table><thead><tr><th>Material</th><th>Quantity</th><th>Unit</th><th style="text-align:right">Rate</th><th style="text-align:right">Amount</th></tr></thead><tbody>
+<tr><td>Structural Steel (TMT Fe500D)</td><td>${Math.round(calc.totalKg).toLocaleString("en-IN")}</td><td>kg</td><td style="text-align:right">Rs. ${r.steel||68}/kg</td><td style="text-align:right"><strong>${rp(calc.steelCost)}</strong></td></tr>
+<tr class="sr"><td colspan="4">Steel Sub-total</td><td style="text-align:right">${rp(calc.mat)}</td></tr>
+</tbody></table>
+<h3>Cost Summary</h3>
+<table><thead><tr><th>Component</th><th style="text-align:right">Amount</th></tr></thead><tbody>
+<tr><td>Structural Steel</td><td style="text-align:right">${rp(calc.mat)}</td></tr>
+<tr><td>Labour (${r.labour||35}%)</td><td style="text-align:right">${rp(calc.lab)}</td></tr>
+<tr class="sr"><td>Sub-total</td><td style="text-align:right">${rp(calc.mat+calc.lab)}</td></tr>
+<tr><td>Contingency (10%)</td><td style="text-align:right">${rp((calc.mat+calc.lab)*0.10)}</td></tr>
+</tbody></table>
+<div class="tb"><span style="font-size:10pt;letter-spacing:1.5px;font-weight:bold;text-transform:uppercase">Final Steel Allowance</span><span style="font-size:16pt;font-weight:bold">${rp(calc.total)}</span></div>
+<div class="sb"><div class="sl">Prepared by<br><br>${project.preparedBy||"Shakhith"}<br>i3D Studio — Inspirational Architect</div><div class="sl">Client Acknowledgement<br><br>${project.client||"—"}</div><div class="sl">Date<br><br>${project.date||""}</div></div>
+<div class="pf"><span>i3D Studio &bull; Coimbatore, Tamil Nadu</span><span>Preliminary estimate. Subject to structural engineer GFC drawings.</span></div>
+
+</body></html>`;
+  // Write to hidden iframe and print
+  const iframe=document.createElement('iframe');
+  iframe.style.cssText='position:fixed;top:-9999px;left:-9999px;width:210mm;height:297mm;border:none;';
+  document.body.appendChild(iframe);
+  iframe.contentDocument.open();
+  iframe.contentDocument.write(html);
+  iframe.contentDocument.close();
+  setTimeout(function(){
+    iframe.contentWindow.focus();
+    iframe.contentWindow.print();
+    setTimeout(function(){document.body.removeChild(iframe);},2000);
+  },600);
+}
+
+// ─── DASHBOARD ───────────────────────────────────────────────────────────────
+function ProjectDashboard({onOpen,onNew}){
+  const[projects,setProjects]=useState(()=>loadAll());
+  const del=(id)=>{if(!window.confirm("Delete?"))return;const u=projects.filter(p=>p.project.id!==id);saveAll(u);setProjects(u);};
+  return(
+    <div style={{padding:"32px 40px",maxWidth:900,margin:"0 auto"}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:32}}>
+        <div>
+          <div style={{color:C.gold,fontSize:22,fontWeight:"bold",letterSpacing:"2px"}}>i3D STEEL CALCULATOR ENGINE</div>
+          <div style={{color:C.textMuted,fontSize:11,letterSpacing:"2px",marginTop:4}}>i3D STUDIO · COIMBATORE · STRUCTURAL INTELLIGENCE</div>
+        </div>
+        <Btn onClick={onNew}>+ NEW ESTIMATE</Btn>
+      </div>
+      {projects.length===0?(
+        <div style={{textAlign:"center",padding:"60px 0",color:C.textMuted}}>
+          <div style={{fontSize:40,marginBottom:12}}>⚙</div>
+          <div style={{fontSize:14,marginBottom:8}}>No estimates yet</div>
+          <div style={{fontSize:11}}>Create your first steel & structural estimate</div>
+        </div>
+      ):(
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:14}}>
+          {projects.map(p=>{
+            let mt="—",tot="—";
+            try{const c=calcSteel(p);mt=fmtN(c.totalMT,2)+" MT";tot=fmt(c.total);}catch{}
+            return(
+              <div key={p.project.id} style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:8,padding:18,cursor:"pointer",transition:"border-color 0.15s"}}
+                onMouseEnter={e=>e.currentTarget.style.borderColor=C.goldDim}
+                onMouseLeave={e=>e.currentTarget.style.borderColor=C.border}>
+                <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:10}}>
+                  <div>
+                    <div style={{color:C.gold,fontSize:10,letterSpacing:"1px",marginBottom:4}}>{p.project.id}</div>
+                    <div style={{color:C.text,fontSize:13,fontWeight:"bold"}}>{p.project.name||"Unnamed"}</div>
+                    <div style={{color:C.textMuted,fontSize:11,marginTop:2}}>{p.project.client}</div>
+                  </div>
+                  <button onClick={e=>{e.stopPropagation();del(p.project.id);}} style={{background:"transparent",border:"none",color:C.textDim,cursor:"pointer",fontSize:14}}>✕</button>
+                </div>
+                <div style={{color:C.goldLight,fontSize:16,fontWeight:"bold",marginBottom:4}}>{tot}</div>
+                <div style={{color:C.steel,fontSize:11,marginBottom:6}}>{mt}</div>
+                <div style={{color:C.textMuted,fontSize:10}}>{p.project.builtupArea} sq.ft · {p.project.floors} floors · {p.project.date}</div>
+                <div style={{marginTop:12,display:"flex",gap:8}}>
+                  <Btn small onClick={()=>onOpen(p)}>OPEN</Btn>
+                  {p.locked&&<span style={{color:C.red,fontSize:11,alignSelf:"center"}}>🔒</span>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── MAIN APP ─────────────────────────────────────────────────────────────────
+function App(){
+  const[screen,setScreen]=useState("dashboard");
+  const[tab,setTab]=useState("project");
+  const[state,setState]=useState(null);
+  const[saved,setSaved]=useState(false);
+
+  const uP=(v)=>setState(s=>({...s,project:v}));
+  const uSt=(v)=>setState(s=>({...s,structural:v}));
+  const uR=(k,v)=>setState(s=>({...s,rates:{...s.rates,[k]:v}}));
+  const uGeo=(v)=>setState(s=>({...s,geo:v}));
+  const uLock=()=>setState(s=>({...s,locked:!s.locked}));
+  const uLockMsg=(v)=>setState(s=>({...s,lockMessage:v}));
+  const calc=useMemo(()=>state?calcSteel(state):null,[state]);
+
+  const DEFAULT_GEO={soilProfile:"Red sandy clay + weathered rock",sbcRange:"180–200 kN/m²",seismicNote:"Zone III — IS 13920 ductile detailing mandatory",foundationNote:"High SBC balances +5% seismic steel requirement",excavationNote:"+10% for weathered rock zones",marketNote:"TMT Fe500D; local market pricing"};
+
+  function openNew(){setState({...newState(),geo:{...DEFAULT_GEO}});setTab("project");setScreen("editor");setSaved(false);}
+  function openExisting(p){setState({...p,geo:p.geo||{...DEFAULT_GEO}});setTab("project");setScreen("editor");setSaved(true);}
+  function loadSample(){setState({...SAMPLE,geo:{...DEFAULT_GEO}});setTab("project");setScreen("editor");setSaved(false);}
+  function save(){
+    if(!state)return;
+    const list=loadAll();
+    const idx=list.findIndex(p=>p.project.id===state.project.id);
+    const ts={...state,savedAt:new Date().toISOString()};
+    if(idx>=0)list[idx]=ts;else list.push(ts);
+    saveAll(list);setSaved(true);
+  }
+
+  const locked=state&&state.locked||false;
+
+  // ── DASHBOARD SCREEN ──
+  if(screen==="dashboard"){
+    return(
+      <div style={{minHeight:"100vh",background:C.bg,color:C.text,fontFamily:FONT}}>
+        <div style={{background:C.sidebar,borderBottom:`1px solid ${C.border}`,padding:"14px 40px",display:"flex",alignItems:"center",gap:14}}>
+          <div style={{width:34,height:34,background:C.gold,borderRadius:5,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:"bold",color:"#000",fontSize:13}}>i3d</div>
+          <div>
+            <div style={{color:C.gold,fontSize:13,fontWeight:"bold",letterSpacing:"2px"}}>STEEL CALCULATOR ENGINE</div>
+            <div style={{color:C.textMuted,fontSize:9,letterSpacing:"2px"}}>i3D STUDIO · COIMBATORE</div>
+          </div>
+          <div style={{flex:1}}/>
+          <Btn ghost small onClick={loadSample}>LOAD SAMPLE PROJECT</Btn>
+        </div>
+        <ProjectDashboard onOpen={openExisting} onNew={openNew}/>
+      </div>
+    );
+  }
+
+  // ── EDITOR SCREEN ──
+  if(!state||!calc)return null;
+
+  const tabContent={
+    project:<TabProject p={state.project} onChange={uP}/>,
+    structural:<TabStructural st={state.structural} onChange={uSt} locked={locked}/>,
+    capsule:<TabCapsule calc={calc}/>,
+    members:<TabMembers st={state.structural} project={state.project} calc={calc}/>,
+    materials:<TabMaterials calc={calc} rates={state.rates} onRate={uR}/>,
+    regional:<TabRegional st={state.structural} geo={state.geo||{}} onGeo={uGeo}/>,
+    summary:<TabSummary calc={calc} project={state.project} st={state.structural} rates={state.rates} locked={locked} onLock={uLock} lockMsg={state.lockMessage} onLockMsg={uLockMsg} onPDF={()=>exportPDF({...state,calc})}/>,
+  };
+
+  return(
+    <div style={{display:"flex",height:"100vh",background:C.bg,color:C.text,fontFamily:FONT,fontSize:13,overflow:"hidden"}}>
+      {/* SIDEBAR */}
+      <div style={{width:192,background:C.sidebar,borderRight:`1px solid ${C.border}`,display:"flex",flexDirection:"column",flexShrink:0}}>
+        <div style={{padding:"16px 14px 14px",borderBottom:`1px solid ${C.border}`}}>
+          <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:6}}>
+            <div style={{width:30,height:30,background:C.gold,borderRadius:4,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:"bold",color:"#000",fontSize:12}}>i3d</div>
+            <div>
+              <div style={{color:C.gold,fontSize:12,fontWeight:"bold",letterSpacing:"1.5px"}}>STEEL ENGINE</div>
+              <div style={{color:C.textMuted,fontSize:8,letterSpacing:"2px"}}>STRUCTURAL</div>
+            </div>
+          </div>
+          <div style={{color:C.goldDim,fontSize:9,letterSpacing:"0.8px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{state.project.id||"—"}</div>
+          {calc&&<div style={{color:C.steel,fontSize:9,marginTop:3}}>{fmtN(calc.totalMT,2)} MT · {fmtN(calc.kgSqft,2)} kg/sqft</div>}
+        </div>
+        <nav style={{flex:1,padding:"10px 0",overflowY:"auto"}}>
+          {TABS.map(t=>{
+            const active=tab===t.id;
+            const disabled=locked&&t.id!=="summary";
+            return(
+              <div key={t.id} onClick={()=>!disabled&&setTab(t.id)} style={{display:"flex",alignItems:"center",gap:9,padding:"9px 14px",cursor:disabled?"not-allowed":"pointer",background:active?`${C.gold}15`:"transparent",borderLeft:`3px solid ${active?C.gold:"transparent"}`,color:disabled?C.textDim:active?C.gold:C.textMuted,fontSize:11,letterSpacing:"0.4px",opacity:disabled?0.4:1,transition:"all 0.12s"}}>
+                <span style={{fontSize:13}}>{t.icon}</span>{t.label}
+              </div>
+            );
+          })}
+        </nav>
+        <div style={{padding:"12px 14px",borderTop:`1px solid ${C.border}`,display:"flex",flexDirection:"column",gap:7}}>
+          <Btn small onClick={save}>{saved?"✓ SAVED":"SAVE ESTIMATE"}</Btn>
+          <Btn small ghost onClick={()=>setScreen("dashboard")}>← DASHBOARD</Btn>
+        </div>
+      </div>
+
+      {/* MAIN PANEL */}
+      <div style={{flex:1,display:"flex",flexDirection:"column",overflow:"hidden"}}>
+        <div style={{padding:"12px 22px",borderBottom:`1px solid ${C.border}`,background:C.sidebar,display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+          <div>
+            <div style={{color:C.gold,fontWeight:"bold",fontSize:13,letterSpacing:"1px"}}>{(TABS.find(t=>t.id===tab)||{}).label&&(TABS.find(t=>t.id===tab).label.toUpperCase())}</div>
+            <div style={{color:C.textMuted,fontSize:10,marginTop:2}}>{state.project.name||"New Estimate"} · {state.project.client||"—"}</div>
+          </div>
+          <div style={{display:"flex",alignItems:"center",gap:14}}>
+            {locked&&<span style={{color:C.red,fontSize:10,border:`1px solid ${C.red}`,borderRadius:3,padding:"2px 7px",letterSpacing:"0.5px"}}>LOCKED</span>}
+            <div style={{textAlign:"right"}}>
+              <div style={{color:C.textMuted,fontSize:9,letterSpacing:"1px"}}>STEEL REQUIRED</div>
+              <div style={{color:C.gold,fontWeight:"bold",fontSize:16}}>{fmtN(calc.totalMT,2)} MT</div>
+            </div>
+            <div style={{textAlign:"right"}}>
+              <div style={{color:C.textMuted,fontSize:9,letterSpacing:"1px"}}>TOTAL ESTIMATE</div>
+              <div style={{color:C.gold,fontWeight:"bold",fontSize:16}}>{fmtK(calc.total)}</div>
+            </div>
+            <Btn small onClick={()=>exportPDF({...state,calc})}>⬇ DOWNLOAD PDF</Btn>
+          </div>
+        </div>
+        <div style={{flex:1,overflowY:"auto",padding:"22px 24px",position:"relative"}}>
+          {locked&&tab!=="summary"&&(
+            <div style={{position:"absolute",top:0,left:0,right:0,bottom:0,background:"rgba(10,10,10,0.94)",zIndex:10,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center"}}>
+              <div style={{fontSize:36,marginBottom:14}}>🔒</div>
+              <div style={{fontSize:18,fontWeight:700,color:C.red,marginBottom:8,letterSpacing:"1px"}}>ESTIMATE LOCKED</div>
+              <div style={{color:C.textMuted,fontSize:12,marginBottom:20,maxWidth:320,textAlign:"center"}}>{state.lockMessage||"Go to Cost Summary to unlock."}</div>
+              <Btn onClick={()=>setTab("summary")}>GO TO COST SUMMARY →</Btn>
+            </div>
+          )}
+          {tabContent[tab]}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+  </script>
+</body>
+</html>
